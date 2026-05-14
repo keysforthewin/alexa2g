@@ -1,0 +1,30 @@
+{
+  "name": "alexa2",
+  "version": "2.0.0",
+  "description": "Discord bot whose only feature is /draw via Midjourney.",
+  "main": "src/alexa2.ts",
+  "type": "module",
+  "scripts": {
+    "start": "tsx ./src/alexa2.ts",
+    "dev": "tsx watch ./src/alexa2.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --import tsx ./node_modules/@cucumber/cucumber/bin/cucumber.js"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@discordjs/rest": "^2.6.1",
+    "discord-api-types": "^0.31.0",
+    "discord.js": "^14.26.4",
+    "dotenv": "^16.4.7",
+    "midjourney": "^4.3.18",
+    "mongodb": "^7.2.0",
+    "tsx": "^4.20.6"
+  },
+  "devDependencies": {
+    "@cucumber/cucumber": "^12.2.0",
+    "@types/node": "^22.10.5",
+    "mongodb-memory-server": "^10.2.1",
+    "typescript": "^5.7.3"
+  }
+}

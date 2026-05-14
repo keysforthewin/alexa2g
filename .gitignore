@@ -1,0 +1,5 @@
+.idea
+rustplus.config.json
+.env
+.env.prod
+.env.*.local
