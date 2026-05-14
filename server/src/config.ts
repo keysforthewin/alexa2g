@@ -29,5 +29,11 @@ export function getConfig(): AppConfig {
       url: req('STORAGE_URL'),
       db_name: req('STORAGE_DB_NAME'),
     },
+    antiidle: {
+      channels: (process.env.ANTIIDLE_CHANNELS ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0),
+    },
   };
 }

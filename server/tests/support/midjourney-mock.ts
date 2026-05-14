@@ -45,10 +45,15 @@ type StagedResponse<T> =
   | { kind: 'error'; error: unknown }
   | { kind: 'null' };
 
+export type ProgressFrame = [uri: string, progress: string];
+
+type StagedImagine = StagedResponse<MJResultLike> & { progress?: ProgressFrame[] };
+type StagedCustom = StagedResponse<MJResultLike> & { progress?: ProgressFrame[] };
+
 export class MockMidjourneyClient implements MidjourneyClient {
   readonly calls: MockCall[] = [];
-  private imagineQueue: StagedResponse<MJResultLike>[] = [];
-  private customQueue: StagedResponse<MJResultLike>[] = [];
+  private imagineQueue: StagedImagine[] = [];
+  private customQueue: StagedCustom[] = [];
   private describeQueue: StagedResponse<MJDescribeLike>[] = [];
   private shortenQueue: StagedResponse<MJShortenLike>[] = [];
   private infoQueue: StagedResponse<MJInfoLike>[] = [];
@@ -59,20 +64,20 @@ export class MockMidjourneyClient implements MidjourneyClient {
   private switchRemixQueue: StagedResponse<string>[] = [];
   private faceSwapQueue: StagedResponse<MJDescribeLike>[] = [];
 
-  enqueueImagineResult(value: MJResultLike): void {
-    this.imagineQueue.push({ kind: 'result', value });
+  enqueueImagineResult(value: MJResultLike, progress?: ProgressFrame[]): void {
+    this.imagineQueue.push({ kind: 'result', value, progress });
   }
-  enqueueImagineError(error: unknown): void {
-    this.imagineQueue.push({ kind: 'error', error });
+  enqueueImagineError(error: unknown, progress?: ProgressFrame[]): void {
+    this.imagineQueue.push({ kind: 'error', error, progress });
   }
-  enqueueImagineNull(): void {
-    this.imagineQueue.push({ kind: 'null' });
+  enqueueImagineNull(progress?: ProgressFrame[]): void {
+    this.imagineQueue.push({ kind: 'null', progress });
   }
-  enqueueCustomResult(value: MJResultLike): void {
-    this.customQueue.push({ kind: 'result', value });
+  enqueueCustomResult(value: MJResultLike, progress?: ProgressFrame[]): void {
+    this.customQueue.push({ kind: 'result', value, progress });
   }
-  enqueueCustomError(error: unknown): void {
-    this.customQueue.push({ kind: 'error', error });
+  enqueueCustomError(error: unknown, progress?: ProgressFrame[]): void {
+    this.customQueue.push({ kind: 'error', error, progress });
   }
 
   enqueueDescribeResult(value: MJDescribeLike): void {
@@ -156,14 +161,14 @@ export class MockMidjourneyClient implements MidjourneyClient {
     this.faceSwapQueue.push({ kind: 'null' });
   }
 
-  async Imagine(prompt: string, _loading?: ProgressHandler): Promise<MJResultLike | null> {
+  async Imagine(prompt: string, loading?: ProgressHandler): Promise<MJResultLike | null> {
     this.calls.push({ method: 'Imagine', prompt });
-    return pop(this.imagineQueue, `Imagine prompt "${prompt}"`);
+    return popWithProgress(this.imagineQueue, `Imagine prompt "${prompt}"`, loading);
   }
 
   async Custom(args: CustomArgs): Promise<MJResultLike | null> {
     this.calls.push({ method: 'Custom', args });
-    return pop(this.customQueue, `Custom customId "${args.customId}"`);
+    return popWithProgress(this.customQueue, `Custom customId "${args.customId}"`, args.loading);
   }
 
   async Describe(imgUri: string): Promise<MJDescribeLike | null> {
@@ -231,6 +236,26 @@ export class MockMidjourneyClient implements MidjourneyClient {
 function pop<T>(queue: StagedResponse<T>[], label: string): T | null {
   const staged = queue.shift();
   if (!staged) throw new Error(`Mock has no staged response for ${label}`);
+  if (staged.kind === 'error') throw staged.error;
+  if (staged.kind === 'null') return null;
+  return staged.value;
+}
+
+async function popWithProgress(
+  queue: (StagedImagine | StagedCustom)[],
+  label: string,
+  loading: ProgressHandler | undefined,
+): Promise<MJResultLike | null> {
+  const staged = queue.shift();
+  if (!staged) throw new Error(`Mock has no staged response for ${label}`);
+  if (loading && staged.progress) {
+    for (const [uri, progress] of staged.progress) {
+      loading(uri, progress);
+      // Yield once between frames so any fire-and-forget editReply they
+      // trigger has a chance to start its async work before the next call.
+      await Promise.resolve();
+    }
+  }
   if (staged.kind === 'error') throw staged.error;
   if (staged.kind === 'null') return null;
   return staged.value;

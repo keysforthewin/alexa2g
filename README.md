@@ -98,10 +98,10 @@ Or use the bundled launcher (`server/alexa2.sh`) which sets `NODE_ENV=production
 To run the whole stack (Mongo + bot) in Docker, from the repo root:
 
 ```bash
-docker compose up --build
+docker compose up -d
 ```
 
-The compose file pulls env vars from `.env` via `env_file:` and overrides `STORAGE_URL` to point at the `mongo` service hostname.
+The compose file pulls env vars from `.env` via `env_file:` and overrides `STORAGE_URL` to point at the `mongo` service hostname. It also bind-mounts `./server` into the container so source edits are picked up on `docker compose restart bot` — no rebuild needed. The container's `node_modules` is preserved via an anonymous volume; rebuild (`docker compose up --build`) only when `package.json` changes.
 
 When the bot starts it logs `Logged in as <BotName>#1234` and `Registered N slash command(s).` That's the signal it's ready.
 

@@ -20,6 +20,9 @@ services:
     env_file: .env
     environment:
       STORAGE_URL: mongodb://mongo:27017
+    volumes:
+      - ./server:/app
+      - /app/node_modules
 
 volumes:
   mongo_data:

@@ -4,6 +4,7 @@ export interface AppConfig {
   discord: { token: string; application_id: string };
   midjourney: { api_key: string; server: string; channel: string };
   storage: { url: string; db_name: string };
+  antiidle: { channels: string[] };
 }
 
 export interface MidjourneyRecord {

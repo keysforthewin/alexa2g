@@ -16,17 +16,20 @@ A Discord bot that exposes the full surface of the `midjourney` npm package as D
 - `/remix` — toggle remix mode (`SwitchRemix`).
 - `/face_swap <target_url? | target?> <source_url? | source?>` — apply a source face to a target image (`FaceSwap`).
 
+It also runs an **AntiIdle** module: when Discord's AFK timer moves a user out of any configured voice channel (`ANTIIDLE_CHANNELS`) into the guild's AFK channel, the bot immediately pulls them back to the channel they came from. No slash command — just an event listener. Optional: if `ANTIIDLE_CHANNELS` is unset, the module is silently skipped.
+
 The custom-zoom modal flow (`/draw` → Custom Zoom button → text input for `--zoom X`) is still wired explicitly because Midjourney returns a special button for it.
 
 ## Repo layout
 
 - `server/` — the bot. TypeScript, ESM (`"type": "module"`), no build step.
-  - `server/src/` — source. Six modules:
+  - `server/src/` — source. Seven modules:
     - `alexa2.ts` — entry point; direct composition (no plugin framework).
     - `config.ts` — typed wrapper around the `config` npm package.
     - `storage.ts` — Mongo connection + `getCollection()`.
-    - `discord.ts` — discord.js login + slash-command registration.
+    - `discord.ts` — discord.js login + slash-command registration. Intents include `GuildVoiceStates` so the AntiIdle module can observe voice transitions.
     - `midjourney.ts` — all slash command handlers (`/draw`, `/describe`, `/shorten`, `/info`, `/settings`, `/reset`, `/fast`, `/relax`, `/remix`, `/face_swap`), button handlers, zoom modal.
+    - `antiidle.ts` — `voiceStateUpdate` listener. Returns users to the antiidle channel they came from whenever Discord's AFK timer moves them to the guild AFK channel.
     - `types.ts` — `AppConfig`, `MidjourneyRecord`, `MidjourneyClient`, etc.
   - `server/tests/` — Cucumber BDD tests.
     - `features/*.feature` — Gherkin scenarios.
@@ -48,7 +51,7 @@ npm test -- --name "draw replies with the image"       # one scenario by name re
 npm test -- --tags @wip                                # by Gherkin tag
 ```
 
-`server/alexa2.sh` is the production launcher (`NODE_ENV=production`, `nvm use 22`). VS Code's `launch.json` runs `npm start` with `NODE_ENV=development`. The repo-root `docker-compose.yml` stands up Mongo + the bot together (Dockerfile in `server/`); it injects `storage.url` via `NODE_CONFIG` so the container doesn't need its own config file.
+`server/alexa2.sh` is the production launcher (`NODE_ENV=production`, `nvm use 22`). VS Code's `launch.json` runs `npm start` with `NODE_ENV=development`. The repo-root `docker-compose.yml` stands up Mongo + the bot together (Dockerfile in `server/`); it injects `storage.url` via `NODE_CONFIG` so the container doesn't need its own config file. The `bot` service bind-mounts `./server` to `/app` with an anonymous volume on `/app/node_modules`, so `docker compose restart bot` picks up source changes without a rebuild. Rebuild (`docker compose up --build`) is only needed when `package.json` / `package-lock.json` change.
 
 "Is it broken?" means: `npm run typecheck` passes, `npm test` is green, and the bot boots, connects to Discord, and responds to its slash commands.
 
@@ -80,6 +83,11 @@ Other commands (`/describe`, `/shorten`, `/info`, `/settings`, `/reset`, `/fast`
 - Each defers, calls the matching `mjClient.*` method, and replies with text (or, for `/face_swap`, the returned image).
 - They do **not** persist to Mongo — they are one-shot. Button rows on results from `Describe`/`Shorten`/`Settings` are intentionally not rendered because their customIds don't fit the `MJ::JOB::cmd::index::hash` shape that `handleButton` looks up. Users toggle settings via the explicit `/fast`, `/relax`, `/remix`, `/reset` commands instead.
 - For image-input commands (`/describe`, `/face_swap`), both a URL option and a Discord attachment option are accepted. If both are present, the attachment's CDN URL wins. The npm package's `Describe(uri)` is used either way; `DescribeByBlob` is not used because the Discord attachment URL is already a valid public URI from Midjourney's perspective.
+
+AntiIdle (`antiidle.ts`):
+- Pure event listener — no slash commands, no Mongo. Wired in `alexa2.ts` only when `cfg.antiidle.channels` is non-empty.
+- On `voiceStateUpdate`: if `oldState.channelId` is in the configured set AND `newState.channelId === newState.guild.afkChannelId`, calls `newState.setChannel(oldState.channelId, ...)` to return them. The loop is naturally self-terminating because the return move's `oldState.channelId` is the AFK channel, not an antiidle channel.
+- Requires the bot role to have **Move Members** on the guild and the guild to have AFK configured (Server Settings → Voice → AFK Channel + Timeout).
 
 ### customId scheme
 
@@ -115,5 +123,9 @@ Tests drive the bot via `world.module.dispatch(fakeInteraction)` rather than thr
 - `discord.token`, `discord.application_id`
 - `midjourney.api_key`, `midjourney.server`, `midjourney.channel`
 - `storage.url` (in `default.json`), `storage.db_name`
+
+Optional:
+
+- `ANTIIDLE_CHANNELS` (env var) — comma-separated voice channel IDs to keep users in. Empty/unset disables the AntiIdle module entirely.
 
 A local MongoDB must be running for `connectStorage` to resolve.

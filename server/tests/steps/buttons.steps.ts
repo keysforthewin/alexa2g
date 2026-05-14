@@ -15,7 +15,20 @@ Given(
       content: 'mocked',
       options: [],
     };
-    this.mjClient.enqueueCustomResult(result);
+    const frames = this.pendingProgress;
+    this.pendingProgress = undefined;
+    this.mjClient.enqueueCustomResult(
+      result,
+      frames && frames.length > 0 ? frames : undefined,
+    );
+  },
+);
+
+Given(
+  "Midjourney's Custom will emit progress {string} at {string} before finishing",
+  function (this: CustomWorld, uri: string, percent: string) {
+    if (!this.pendingProgress) this.pendingProgress = [];
+    this.pendingProgress.push([uri, percent]);
   },
 );
 
@@ -23,8 +36,10 @@ When(
   'the user clicks the button {string}',
   async function (this: CustomWorld, customId: string) {
     const { interaction, state } = fakeButton(customId);
+    if (this.editReplyDelay) state.editReplyDelay = this.editReplyDelay;
     this.lastInteractionState = state;
     await this.module.dispatch(interaction);
+    await Promise.allSettled(state.pendingEdits);
   },
 );
 

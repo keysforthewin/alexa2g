@@ -26,6 +26,22 @@ import type {
   MJShortenLike,
 } from './types.js';
 
+function shortPrompt(p: string): string {
+  return p.length > 40 ? `${p.slice(0, 40)}…` : p;
+}
+
+function shortUri(uri: string): string {
+  try {
+    return new URL(uri).pathname.split('/').pop() ?? uri;
+  } catch {
+    return uri;
+  }
+}
+
+function correlationId(): string {
+  return Math.random().toString(36).slice(2, 8);
+}
+
 const VARIATION_COMMANDS = new Set([
   'low_variation',
   'high_variation',
@@ -85,32 +101,96 @@ export async function initMidjourney(deps: {
 
   async function handleDraw(interaction: ChatInputCommandInteraction): Promise<void> {
     const prompt = interaction.options.getString('prompt', true);
+    const tag = `[draw ${correlationId()} "${shortPrompt(prompt)}"]`;
+    const t0 = Date.now();
+    const at = (): string => `${tag} t+${Date.now() - t0}ms`;
+    console.log(`${at()} start`);
+
     if (!interaction.deferred && !interaction.replied) await interaction.deferReply();
+    console.log(`${at()} deferReply done`);
+
+    // discord.js routes every `editReply({files: [url]})` through `resolveFile`
+    // → `fetch(url)` → REST queue. Two such edits in flight race on whichever
+    // fetch resolves first, not on call order — so a late-arriving progress
+    // edit can clobber the final reply with an already-invalidated CDN URL
+    // (whose 404 body becomes the uploaded "image"). Track each progress
+    // promise and settle them before issuing the final/terminal edit.
+    const pendingProgressEdits: Promise<unknown>[] = [];
+    let lastProgressAt = t0;
 
     let result: MJResultLike | null;
     try {
       result = await mjClient.Imagine(prompt, (uri, progress) => {
-        void interaction.editReply({
-          content: `${prompt} (in progress ${progress})`,
-          files: [uri],
-        });
+        const now = Date.now();
+        const gap = now - lastProgressAt;
+        lastProgressAt = now;
+        console.log(`${at()} recv progress ${progress} (gap +${gap}ms) uri=${shortUri(uri)}`);
+        const editStart = now;
+        pendingProgressEdits.push(
+          interaction
+            .editReply({
+              content: `${prompt} (in progress ${progress})`,
+              files: [uri],
+            })
+            .then(
+              () => {
+                console.log(`${at()} sent progress ${progress} (took ${Date.now() - editStart}ms)`);
+              },
+              (err: unknown) => {
+                console.error(
+                  `${at()} progress ${progress} edit failed (took ${Date.now() - editStart}ms):`,
+                  err,
+                );
+              },
+            ),
+        );
       });
     } catch (err) {
+      console.error(`${at()} Imagine threw:`, err);
+      await Promise.allSettled(pendingProgressEdits);
+      console.log(`${at()} pending progress edits settled, sending error reply`);
       await interaction.editReply({ content: `Midjourney error: ${describeError(err)}` });
+      console.log(`${at()} error reply done`);
       return;
     }
 
     if (!result) {
+      console.warn(`${at()} Imagine returned null`);
+      await Promise.allSettled(pendingProgressEdits);
+      console.log(`${at()} pending progress edits settled, sending no-image reply`);
       await interaction.editReply({ content: 'Midjourney returned no image.' });
+      console.log(`${at()} no-image reply done`);
       return;
     }
 
+    console.log(
+      `${at()} Imagine resolved uri=${shortUri(result.uri)} hash=${result.hash ?? '?'}`,
+    );
+
     await persist(result, prompt);
+    console.log(
+      `${at()} persisted; awaiting ${pendingProgressEdits.length} in-flight progress edit(s)`,
+    );
+
+    const settleStart = Date.now();
+    await Promise.allSettled(pendingProgressEdits);
+    console.log(`${at()} progress edits settled (took ${Date.now() - settleStart}ms)`);
+
+    const finalStart = Date.now();
+    // Embed the image by URL instead of `files: [result.uri]` to skip the
+    // download-and-reupload round-trip through the bot. For multi-MB finals
+    // that round-trip was adding ~30s on top of Midjourney's own time. The
+    // tradeoff: Discord's media proxy resolves the URL at display time, so
+    // the image stops rendering once the source signed URL expires (~24h)
+    // — sufficient for instant-use Midjourney workflows.
     await interaction.editReply({
       content: `**${prompt}**`,
-      files: [result.uri],
+      embeds: [{ image: { url: result.uri } }],
       components: buildRows(result.options ?? [], { keepAll: true }),
     });
+    console.log(
+      `${at()} final edit done (took ${Date.now() - finalStart}ms) — total ${Date.now() - t0}ms`,
+    );
   }
 
   async function handleDescribe(interaction: ChatInputCommandInteraction): Promise<void> {
@@ -369,7 +449,16 @@ export async function initMidjourney(deps: {
     record: MidjourneyRecord,
     kind: 'upscale' | 'variation',
   ): Promise<void> {
+    const tag = `[custom ${correlationId()} ${kind} ${buttonId}]`;
+    const t0 = Date.now();
+    const at = (): string => `${tag} t+${Date.now() - t0}ms`;
+    console.log(`${at()} start hash=${record.hash} msg=${record.msg_id}`);
+
     if (!interaction.deferred && !interaction.replied) await interaction.deferReply();
+    console.log(`${at()} deferReply done`);
+
+    const pendingProgressEdits: Promise<unknown>[] = [];
+    let lastProgressAt = t0;
 
     let result: MJResultLike | null;
     try {
@@ -379,28 +468,72 @@ export async function initMidjourney(deps: {
         flags: record.flags,
         content: record.content,
         loading: (uri, progress) => {
-          void interaction.editReply({
-            content: `${record.content} (in progress ${progress})`,
-            files: [uri],
-          });
+          const now = Date.now();
+          const gap = now - lastProgressAt;
+          lastProgressAt = now;
+          console.log(`${at()} recv progress ${progress} (gap +${gap}ms) uri=${shortUri(uri)}`);
+          const editStart = now;
+          pendingProgressEdits.push(
+            interaction
+              .editReply({
+                content: `${record.content} (in progress ${progress})`,
+                files: [uri],
+              })
+              .then(
+                () => {
+                  console.log(`${at()} sent progress ${progress} (took ${Date.now() - editStart}ms)`);
+                },
+                (err: unknown) => {
+                  console.error(
+                    `${at()} progress ${progress} edit failed (took ${Date.now() - editStart}ms):`,
+                    err,
+                  );
+                },
+              ),
+          );
         },
       });
     } catch (err) {
+      console.error(`${at()} Custom threw:`, err);
+      await Promise.allSettled(pendingProgressEdits);
+      console.log(`${at()} pending progress edits settled, sending error reply`);
       await interaction.editReply({ content: `Midjourney error: ${describeError(err)}` });
+      console.log(`${at()} error reply done`);
       return;
     }
 
     if (!result) {
+      console.warn(`${at()} Custom returned null`);
+      await Promise.allSettled(pendingProgressEdits);
+      console.log(`${at()} pending progress edits settled, sending no-image reply`);
       await interaction.editReply({ content: 'Midjourney returned no image.' });
+      console.log(`${at()} no-image reply done`);
       return;
     }
 
+    console.log(
+      `${at()} Custom resolved uri=${shortUri(result.uri)} hash=${result.hash ?? '?'}`,
+    );
+
     await persist(result, undefined);
+    console.log(
+      `${at()} persisted; awaiting ${pendingProgressEdits.length} in-flight progress edit(s)`,
+    );
+
+    const settleStart = Date.now();
+    await Promise.allSettled(pendingProgressEdits);
+    console.log(`${at()} progress edits settled (took ${Date.now() - settleStart}ms)`);
+
+    const finalStart = Date.now();
+    // Embed by URL instead of re-uploading bytes (see comment in handleDraw).
     await interaction.editReply({
-      content: result.uri,
-      files: [result.uri],
+      content: `**${record.content}**`,
+      embeds: [{ image: { url: result.uri } }],
       components: buildRows(result.options ?? [], { keepAll: kind === 'upscale' ? false : false }),
     });
+    console.log(
+      `${at()} final edit done (took ${Date.now() - finalStart}ms) — total ${Date.now() - t0}ms`,
+    );
   }
 
   async function persist(result: MJResultLike, description: string | undefined): Promise<void> {

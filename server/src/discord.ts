@@ -11,7 +11,11 @@ export interface DiscordBot {
 
 export async function connectDiscord(cfg: AppConfig['discord']): Promise<DiscordBot> {
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages],
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.GuildVoiceStates,
+    ],
   });
 
   const rest = new REST({ version: '10' }).setToken(cfg.token);

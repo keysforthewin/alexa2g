@@ -3,7 +3,8 @@ import { strict as assert } from 'node:assert';
 import type { CustomWorld } from '../support/world.js';
 import type { MJResultLike } from '../../src/types.js';
 import { fakeChatInputCommand } from '../support/discord-mock.js';
-import { buttonLabels, lastResponse } from './assertions.js';
+import type { ProgressFrame } from '../support/midjourney-mock.js';
+import { buttonLabels, lastResponse, referencedImageUrls } from './assertions.js';
 
 function standardImagineOptions(hash: string) {
   return [
@@ -31,28 +32,56 @@ Given(
       content: 'mocked',
       options: standardImagineOptions(hash),
     };
-    this.mjClient.enqueueImagineResult(result);
+    this.mjClient.enqueueImagineResult(result, takePendingProgress(this));
   },
 );
 
 Given("Midjourney's Imagine will return no image", function (this: CustomWorld) {
-  this.mjClient.enqueueImagineNull();
+  this.mjClient.enqueueImagineNull(takePendingProgress(this));
 });
 
 Given(
   "Midjourney's Imagine will throw an error with message {string}",
   function (this: CustomWorld, message: string) {
-    this.mjClient.enqueueImagineError(new Error(message));
+    this.mjClient.enqueueImagineError(new Error(message), takePendingProgress(this));
   },
 );
+
+Given(
+  "Midjourney's Imagine will emit progress {string} at {string} before finishing",
+  function (this: CustomWorld, uri: string, percent: string) {
+    if (!this.pendingProgress) this.pendingProgress = [];
+    this.pendingProgress.push([uri, percent]);
+  },
+);
+
+Given(
+  'the bot delays {string} editReplies by {int} ms',
+  function (this: CustomWorld, contentNeedle: string, ms: number) {
+    this.editReplyDelay = (payload) => {
+      if (typeof payload.content === 'string' && payload.content.includes(contentNeedle)) {
+        return ms;
+      }
+      return 0;
+    };
+  },
+);
+
+function takePendingProgress(world: CustomWorld): ProgressFrame[] | undefined {
+  const frames = world.pendingProgress;
+  world.pendingProgress = undefined;
+  return frames && frames.length > 0 ? frames : undefined;
+}
 
 When(
   'the user runs the slash command {string} with prompt {string}',
   async function (this: CustomWorld, slashName: string, prompt: string) {
     const name = slashName.replace(/^\//, '');
     const { interaction, state } = fakeChatInputCommand(name, { prompt });
+    if (this.editReplyDelay) state.editReplyDelay = this.editReplyDelay;
     this.lastInteractionState = state;
     await this.module.dispatch(interaction);
+    await Promise.allSettled(state.pendingEdits);
   },
 );
 
@@ -72,10 +101,10 @@ Then(
   'the bot\'s last reply has file {string}',
   function (this: CustomWorld, expected: string) {
     const r = lastResponse(this.lastInteractionState);
-    const files = (r.files ?? []) as unknown[];
+    const urls = referencedImageUrls(r);
     assert.ok(
-      files.includes(expected),
-      `Expected files to include "${expected}", got ${JSON.stringify(files)}`,
+      urls.includes(expected),
+      `Expected referenced image URLs to include "${expected}", got ${JSON.stringify(urls)}`,
     );
   },
 );

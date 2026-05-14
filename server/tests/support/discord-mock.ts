@@ -7,6 +7,7 @@ import type {
   ModalBuilder,
   ModalSubmitInteraction,
   SlashCommandBuilder,
+  VoiceState,
 } from 'discord.js';
 import type { DiscordBot } from '../../src/discord.js';
 
@@ -14,6 +15,7 @@ export interface ReplyPayload {
   content?: string;
   files?: unknown[];
   components?: unknown[];
+  embeds?: unknown[];
   flags?: number;
 }
 
@@ -29,6 +31,21 @@ export interface FakeInteractionState {
   deferred: boolean;
   replied: boolean;
   modals: CapturedShownModal[];
+  /**
+   * Optional hook: returns how many real milliseconds `editReply` should wait
+   * (via `setTimeout`) before appending `payload` to `editReplies`. A real-time
+   * delay (rather than microtask yields) survives any awaits in the production
+   * code path between the progress edit and the final one, so the test
+   * deterministically reproduces the race regardless of intervening I/O.
+   */
+  editReplyDelay?: (payload: ReplyPayload) => number;
+  /**
+   * Every promise returned by `editReply` is tracked here. The slash/button
+   * step awaits these after dispatch so fire-and-forget progress edits land
+   * before assertions run — without this, the race condition would always
+   * "pass" in tests since the late edit hadn't yet pushed at assertion time.
+   */
+  pendingEdits: Promise<unknown>[];
 }
 
 function makeBase(customId: string): {
@@ -41,6 +58,7 @@ function makeBase(customId: string): {
     deferred: false,
     replied: false,
     modals: [],
+    pendingEdits: [],
   };
   const methods = {
     customId,
@@ -60,8 +78,14 @@ function makeBase(customId: string): {
       state.replied = true;
       state.replies.push(payload);
     },
-    async editReply(payload: ReplyPayload): Promise<void> {
-      state.editReplies.push(payload);
+    editReply(payload: ReplyPayload): Promise<void> {
+      const work = (async () => {
+        const ms = state.editReplyDelay?.(payload) ?? 0;
+        if (ms > 0) await new Promise<void>((r) => setTimeout(r, ms));
+        state.editReplies.push(payload);
+      })();
+      state.pendingEdits.push(work);
+      return work;
     },
     async followUp(payload: ReplyPayload): Promise<void> {
       state.editReplies.push(payload);
@@ -168,6 +192,7 @@ export function fakeModalSubmit(
 export interface FakeDiscordBot extends DiscordBot {
   registeredCommands: SlashCommandBuilder[];
   fire(interaction: Interaction): void;
+  fireVoiceStateUpdate(oldState: VoiceState, newState: VoiceState): void;
 }
 
 export function createFakeDiscordBot(): FakeDiscordBot {
@@ -188,5 +213,41 @@ export function createFakeDiscordBot(): FakeDiscordBot {
     fire(interaction: Interaction): void {
       emitter.emit('interactionCreate', interaction);
     },
+    fireVoiceStateUpdate(oldState: VoiceState, newState: VoiceState): void {
+      emitter.emit('voiceStateUpdate', oldState, newState);
+    },
   };
+}
+
+export interface VoiceStateMoveCall {
+  channelId: string;
+  reason?: string;
+}
+
+export interface FakeVoiceStateOptions {
+  userId?: string;
+  memberTag?: string;
+  channelId: string | null;
+  afkChannelId: string | null;
+}
+
+export interface FakeVoiceState {
+  voiceState: VoiceState;
+  moves: VoiceStateMoveCall[];
+}
+
+export function fakeVoiceState(opts: FakeVoiceStateOptions): FakeVoiceState {
+  const moves: VoiceStateMoveCall[] = [];
+  const userId = opts.userId ?? 'USER_1';
+  const memberTag = opts.memberTag ?? 'tester#0001';
+  const obj = {
+    id: userId,
+    channelId: opts.channelId,
+    member: { user: { tag: memberTag } },
+    guild: { afkChannelId: opts.afkChannelId },
+    async setChannel(channelId: string, reason?: string): Promise<void> {
+      moves.push({ channelId, reason });
+    },
+  };
+  return { voiceState: obj as unknown as VoiceState, moves };
 }

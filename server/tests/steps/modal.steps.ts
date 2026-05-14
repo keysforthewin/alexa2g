@@ -9,8 +9,10 @@ When(
     const modal = this.lastInteractionState?.modals[0];
     assert.ok(modal, 'No modal was shown to submit');
     const { interaction, state } = fakeModalSubmit(modal.customId, { 'zoom-value': value });
+    if (this.editReplyDelay) state.editReplyDelay = this.editReplyDelay;
     this.lastInteractionState = state;
     await this.module.dispatch(interaction);
+    await Promise.allSettled(state.pendingEdits);
   },
 );
 

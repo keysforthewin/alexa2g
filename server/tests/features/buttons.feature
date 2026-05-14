@@ -25,3 +25,17 @@ Feature: Upscale and variation buttons
     When the user clicks the button "MJ::JOB::upsample::1::doesnotexist"
     Then the bot's last reply contains "original generation was not found"
     And Midjourney.Custom was not called
+
+  Scenario: Upscale final reply lands after a slow in-flight progress edit
+    Given Midjourney's Custom will emit progress "https://cdn.example/up-progress.png" at "95%" before finishing
+    And the bot delays "in progress" editReplies by 50 ms
+    And Midjourney's Custom will return image "https://cdn.example/up.png" hash "u1" id "m2"
+    When the user clicks the button "MJ::JOB::upsample::1::abc123"
+    Then the bot's last reply has file "https://cdn.example/up.png"
+
+  Scenario: Variation final reply lands after a slow in-flight progress edit
+    Given Midjourney's Custom will emit progress "https://cdn.example/hv-progress.png" at "90%" before finishing
+    And the bot delays "in progress" editReplies by 50 ms
+    And Midjourney's Custom will return image "https://cdn.example/hv.png" hash "hv1" id "m3"
+    When the user clicks the button "MJ::JOB::high_variation::1::abc123"
+    Then the bot's last reply has file "https://cdn.example/hv.png"
